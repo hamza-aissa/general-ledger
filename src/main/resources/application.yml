@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: general-ledger
+  datasource:
+    url: ${LEDGER_DB_URL:jdbc:postgresql://localhost:5432/ledger}
+    username: ${LEDGER_DB_USER:ledger}
+    password: ${LEDGER_DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+ledger:
+  currency: ${LEDGER_CURRENCY}
+server:
+  address: ${LEDGER_BIND_ADDRESS:127.0.0.1}
+  port: ${LEDGER_PORT:8080}

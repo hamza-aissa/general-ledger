@@ -1,0 +1,62 @@
+@base = http://127.0.0.1:8080/api/v1/ledger
+
+### Ledger configuration
+GET {{base}}
+
+### List accounts
+GET {{base}}/accounts
+
+### Account wizard, first question
+GET {{base}}/accounts/questions
+
+### Follow-up question
+GET {{base}}/accounts/questions/SPENT_COST
+
+### Guided account creation
+POST {{base}}/accounts
+Content-Type: application/json
+
+{"name":"Internet expenses","nature":"SPENT_COST","detail":"OPERATING_COST"}
+
+### Create/open monthly periods (execute once for 2026)
+POST {{base}}/periods/monthly
+Content-Type: application/json
+
+{"year":2026,"status":"OPEN"}
+
+### Post a balanced entry; retry with same requestId and identical content for replay
+POST {{base}}/journal
+Content-Type: application/json
+
+{
+  "requestId": "purchase-001",
+  "sourceModule": "PURCHASING",
+  "reference": "INV-001",
+  "description": "Computer purchase",
+  "postingDate": "2026-12-19",
+  "currency": "TND",
+  "lines": [
+    {"accountId":"1510","debit":1000.000,"credit":0},
+    {"accountId":"1120","debit":0,"credit":1000.000}
+  ]
+}
+
+### Trial balance
+GET {{base}}/reports/trial-balance?from=2026-12-01&to=2026-12-31
+
+### Detailed ledger (bank)
+GET {{base}}/reports/general-ledger/1120?from=2026-12-01&to=2026-12-31
+
+### Replace ORIGINAL_ENTRY_ID with the entryId returned by the POST.
+POST {{base}}/journal/ORIGINAL_ENTRY_ID/reverse
+Content-Type: application/json
+
+{
+  "requestId": "reverse-purchase-001",
+  "sourceModule": "ACCOUNTING",
+  "postingDate": "2026-12-19",
+  "reason": "Incorrect amount"
+}
+
+### Close the period after posting/reversal work is finished
+POST {{base}}/periods/2026-12/close
