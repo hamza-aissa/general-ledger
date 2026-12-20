@@ -1,31 +1,52 @@
 @base = http://127.0.0.1:8080/api/v1/ledger
+@company = 10000000-0000-4000-8000-000000000001
+@token = REPLACE_LOCALLY_WITH_RUNNING_LEDGER_INTERNAL_TOKEN
+
+### Explicit company initialization (idempotent)
+POST {{base}}/initialize
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 
 ### Ledger configuration
 GET {{base}}
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 
 ### List accounts
 GET {{base}}/accounts
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 
 ### Account wizard, first question
 GET {{base}}/accounts/questions
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 
 ### Follow-up question
 GET {{base}}/accounts/questions/SPENT_COST
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 
 ### Guided account creation
 POST {{base}}/accounts
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 Content-Type: application/json
 
 {"name":"Internet expenses","nature":"SPENT_COST","detail":"OPERATING_COST"}
 
 ### Create/open monthly periods (execute once for 2026)
 POST {{base}}/periods/monthly
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 Content-Type: application/json
 
 {"year":2026,"status":"OPEN"}
 
 ### Post a balanced entry; retry with same requestId and identical content for replay
 POST {{base}}/journal
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 Content-Type: application/json
 
 {
@@ -41,14 +62,25 @@ Content-Type: application/json
   ]
 }
 
+### Date-range journal
+GET {{base}}/reports/journal?from=2026-12-01&to=2026-12-31
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
+
 ### Trial balance
 GET {{base}}/reports/trial-balance?from=2026-12-01&to=2026-12-31
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 
 ### Detailed ledger (bank)
 GET {{base}}/reports/general-ledger/1120?from=2026-12-01&to=2026-12-31
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 
 ### Replace ORIGINAL_ENTRY_ID with the entryId returned by the POST.
 POST {{base}}/journal/ORIGINAL_ENTRY_ID/reverse
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}
 Content-Type: application/json
 
 {
@@ -60,3 +92,5 @@ Content-Type: application/json
 
 ### Close the period after posting/reversal work is finished
 POST {{base}}/periods/2026-12/close
+X-Ledger-Token: {{token}}
+X-Ledger-Company: {{company}}

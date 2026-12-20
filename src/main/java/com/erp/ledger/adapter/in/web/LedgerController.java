@@ -1,6 +1,7 @@
 package com.erp.ledger.adapter.in.web;
 
 import com.erp.ledger.application.port.in.*;
+import com.erp.ledger.adapter.out.persistence.jpa.LedgerProvisioner;
 import com.erp.ledger.application.service.AccountCreationGuide;
 import com.erp.ledger.domain.model.*;
 import jakarta.validation.Valid;
@@ -20,17 +21,26 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/ledger")
 public class LedgerController {
+    private final LedgerProvisioner provisioner;
     private final PostJournalEntryUseCase posting;
     private final ReverseJournalEntryUseCase reversal;
     private final LedgerReportingUseCase reporting;
     private final LedgerAdministrationUseCase administration;
 
     public LedgerController(PostJournalEntryUseCase posting, ReverseJournalEntryUseCase reversal,
-                            LedgerReportingUseCase reporting, LedgerAdministrationUseCase administration) {
+                            LedgerReportingUseCase reporting, LedgerAdministrationUseCase administration,
+                            LedgerProvisioner provisioner) {
+        this.provisioner = provisioner;
         this.posting = posting;
         this.reversal = reversal;
         this.reporting = reporting;
         this.administration = administration;
+    }
+
+    @PostMapping("/initialize")
+    public CurrencyResponse initialize() {
+        provisioner.initialize();
+        return ledger();
     }
 
     @GetMapping
@@ -107,6 +117,17 @@ public class LedgerController {
         return new TrialBalanceResponse(from, to, report.currency().code(), report.rows().stream()
                 .map(row -> new TrialRow(row.account(), row.depth(), BalanceResponse.from(row.balance()))).toList(),
                 report.totals(), report.totals().isBalanced());
+    }
+
+    @GetMapping("/reports/journal")
+    public List<PostingResponse> journal(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        if (java.time.temporal.ChronoUnit.DAYS.between(from, to) > 366) {
+            throw new IllegalArgumentException("Journal export range is limited to 366 days");
+        }
+        return reporting.journal(new ReportRange(from, to)).stream()
+                .map(entry -> PostingResponse.from(entry, false)).toList();
     }
 
     @GetMapping("/reports/general-ledger/{accountId}")

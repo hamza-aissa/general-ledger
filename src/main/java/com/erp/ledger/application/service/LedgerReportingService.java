@@ -76,6 +76,16 @@ public final class LedgerReportingService implements LedgerReportingUseCase {
     }
 
     @Override
+    public List<PostedJournalEntry> journal(ReportRange range) {
+        Objects.requireNonNull(range, "Report range is required");
+        return store.inTransaction(session -> session.postings().stream()
+                .filter(posting -> range.contains(posting.entry().postingDate()))
+                .sorted(Comparator.comparing((PostedJournalEntry posting) -> posting.entry().postingDate())
+                        .thenComparing(posting -> posting.entry().id()))
+                .toList());
+    }
+
+    @Override
     public GeneralLedger generalLedger(String accountId, ReportRange range) {
         Objects.requireNonNull(range, "Report range is required");
         if (accountId == null || accountId.isBlank()) {

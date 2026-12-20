@@ -4,6 +4,7 @@ import com.erp.ledger.domain.model.Account;
 import com.erp.ledger.domain.model.LedgerBalance;
 import com.erp.ledger.domain.model.LedgerCurrency;
 import com.erp.ledger.domain.model.ReportRange;
+import com.erp.ledger.domain.model.PostedJournalEntry;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.Objects;
 public interface LedgerReportingUseCase {
     TrialBalance trialBalance(ReportRange range);
     GeneralLedger generalLedger(String accountId, ReportRange range);
+    List<PostedJournalEntry> journal(ReportRange range);
 
     record TrialBalanceRow(Account account, int depth, LedgerBalance balance) {}
 

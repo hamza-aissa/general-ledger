@@ -142,7 +142,7 @@ flowchart LR
 
 ## Reports
 
-Both reports accept inclusive date bounds, include historical postings in closed periods and use the ledger currency.
+The trial balance, detailed account ledger and range journal are tenant-scoped and accept inclusive date bounds, include historical postings in closed periods and use the company ledger currency. The range journal returns original posting receipts and journal lines, retaining reversal references.
 
 - **Trial balance:** all accounts, hierarchy depth, opening signed balance, in-range debits/credits and closing signed balance. Summary nodes roll up descendants; only posting accounts enter global totals to prevent double counting.
 - **Detailed ledger:** one posting account or a summary account and its posting descendants, showing original movements, references, source, reversal link and running signed balance.

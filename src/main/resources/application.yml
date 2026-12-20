@@ -8,11 +8,12 @@ spring:
   jpa:
     open-in-view: false
     hibernate:
-      ddl-auto: validate
+      ddl-auto: none
   flyway:
-    enabled: true
+    enabled: false
 ledger:
-  currency: ${LEDGER_CURRENCY}
+  currency: ${LEDGER_CURRENCY:TND}
+  internal-token: ${LEDGER_INTERNAL_TOKEN}
 server:
   address: ${LEDGER_BIND_ADDRESS:127.0.0.1}
   port: ${LEDGER_PORT:8080}

@@ -6,12 +6,20 @@ Base URL: `http://127.0.0.1:8080/api/v1/ledger`
 
 The API uses standard Spring MVC and JSON. Dates are ISO `YYYY-MM-DD`. Currency uses an ISO currency code. Amounts are decimal numbers, not floating-point values in the Java domain. Endpoints refer to technical account IDs, not necessarily account codes.
 
-This API is for trusted local development: it has **no authentication or authorization**. Do not expose it publicly.
+This private API requires **both** headers on every request:
+
+| Header | Requirement |
+| --- | --- |
+| `X-Ledger-Token` | Configured internal service token (minimum 32 characters) |
+| `X-Ledger-Company` | Canonical lowercase UUID of the target company |
+
+A trusted ERP backend authenticates its end users, checks their access to the company and supplies these headers. The ledger does not independently enforce end-user permissions. Do not place the service token in a frontend or expose this API publicly.
 
 ## Endpoint reference
 
 | Method | Path relative to base | Description | Success |
 | --- | --- | --- | --- |
+| POST | `/initialize` | Idempotent company schema provisioning and starter chart | 200 |
 | GET | `/` | Currency and precision | 200 |
 | GET | `/accounts` | Chart snapshot | 200 |
 | GET | `/accounts/questions` | First account wizard question | 200 |
@@ -24,27 +32,35 @@ This API is for trusted local development: it has **no authentication or authori
 | POST | `/journal` | Direct posting | 201 / 200 on replay |
 | GET | `/journal/{id}` | Retrieve one immutable posting | 200 / 404 |
 | POST | `/journal/{id}/reverse` | Full reversal | 201 / 200 on replay |
+| GET | `/reports/journal?from=DATE&to=DATE` | Posted journal entries and original lines (bounded date window) | 200 |
 | GET | `/reports/trial-balance?from=DATE&to=DATE` | Date-range trial balance | 200 |
 | GET | `/reports/general-ledger/{accountId}?from=DATE&to=DATE` | Detailed account ledger | 200 |
 
-Errors: 400 for invalid request or business validation, 409 for changed-payload request-ID reuse or database constraint conflict, 404 for a missing journal entry on the explicit lookup endpoint. Other unexpected errors may produce 5xx. Business validation and database conflict responses use Spring's ProblemDetail format.
+Errors: 401 for missing/incorrect internal token, 400 for invalid company UUID, invalid request or business validation, 409 for uninitialized company, changed-payload request-ID reuse or database constraint conflict, 404 for a missing journal entry on the explicit lookup endpoint within the selected company. Other unexpected errors may produce 5xx. Business validation and database conflict responses use Spring's ProblemDetail format.
 
 ## Worked example (fresh ledger)
 
 The following examples assume a newly initialized TND ledger, with the starter chart and no open periods or journal entries. They are illustrative and should not be run blindly against an existing accounting database. Reuse the exact request ID only when retrying the same posting.
 
-Set the base URL:
+Set the base URL and use the token already configured when starting the service. Choose a fresh demonstration company UUID or reuse the one from the README:
 
 ```bash
 BASE=http://127.0.0.1:8080/api/v1/ledger
+export LEDGER_COMPANY_UUID="10000000-0000-4000-8000-000000000001"
+# LEDGER_INTERNAL_TOKEN must match the running application.
+ledger_curl() {
+  curl -fsS -H "X-Ledger-Token: $LEDGER_INTERNAL_TOKEN" \
+    -H "X-Ledger-Company: $LEDGER_COMPANY_UUID" "$@"
+}
+ledger_curl -X POST "$BASE/initialize"
 ```
 
 ### 1. Inspect currency and accounts
 
 ```bash
-curl "$BASE"
-curl "$BASE/accounts"
-curl "$BASE/periods"
+ledger_curl "$BASE"
+ledger_curl "$BASE/accounts"
+ledger_curl "$BASE/periods"
 ```
 
 Seed account IDs match their codes, so bank ID is `1120`, capital is `3100`, and equipment is `1510`.
@@ -52,7 +68,7 @@ Seed account IDs match their codes, so bank ID is `1120`, capital is `3100`, and
 ### 2. Open accounting periods
 
 ```bash
-curl -X POST "$BASE/periods/monthly" \
+ledger_curl -X POST "$BASE/periods/monthly" \
   -H 'Content-Type: application/json' \
   -d '{"year":2026,"status":"OPEN"}'
 ```
@@ -66,7 +82,7 @@ Run this only once for that year; overlapping existing periods are rejected. Alt
 ### 3. Record initial capital
 
 ```bash
-curl -X POST "$BASE/journal" \
+ledger_curl -X POST "$BASE/journal" \
   -H 'Content-Type: application/json' \
   -d '{
     "requestId":"demo-capital-001",
@@ -85,7 +101,7 @@ curl -X POST "$BASE/journal" \
 ### 4. Record a computer purchase
 
 ```bash
-curl -X POST "$BASE/journal" \
+ledger_curl -X POST "$BASE/journal" \
   -H 'Content-Type: application/json' \
   -d '{
     "requestId":"demo-purchase-001",
@@ -129,14 +145,15 @@ Repeat the identical purchase request to receive HTTP 200 and `replayed: true`, 
 To fetch the original posting, replace the placeholder with its actual ID:
 
 ```bash
-curl "$BASE/journal/ENTRY_ID"
+ledger_curl "$BASE/journal/ENTRY_ID"
 ```
 
 ### 5. Inspect reports
 
 ```bash
-curl "$BASE/reports/trial-balance?from=2026-12-01&to=2026-12-31"
-curl "$BASE/reports/general-ledger/1120?from=2026-12-01&to=2026-12-31"
+ledger_curl "$BASE/reports/journal?from=2026-12-01&to=2026-12-31"
+ledger_curl "$BASE/reports/trial-balance?from=2026-12-01&to=2026-12-31"
+ledger_curl "$BASE/reports/general-ledger/1120?from=2026-12-01&to=2026-12-31"
 ```
 
 For the two example entries before reversal, the nonzero posting rows of the trial balance are:
@@ -148,6 +165,8 @@ For the two example entries before reversal, the nonzero posting rows of the tri
 | 3100 Capital | 0 | 0 | 5,000 | -5,000 |
 | Total movement | 0 | 6,000 | 6,000 | 0 |
 
+The journal-range endpoint returns an array of posting receipts with original lines, source references, request IDs, currency and reversal links, sorted by posting date then entry ID. The inclusive interval is bounded: at most 366 days between dates.
+
 The trial balance returns account rows (including summary rollups and zero-balance accounts), totals and a `balanced` flag. The bank ledger returns its balance and movements, where the running balance becomes 5,000 after capital and 4,000 after purchase.
 
 ### 6. Create a guided account
@@ -155,14 +174,14 @@ The trial balance returns account rows (including summary rollups and zero-balan
 Read the available questions:
 
 ```bash
-curl "$BASE/accounts/questions"
-curl "$BASE/accounts/questions/SPENT_COST"
+ledger_curl "$BASE/accounts/questions"
+ledger_curl "$BASE/accounts/questions/SPENT_COST"
 ```
 
 Create an internet expense account:
 
 ```bash
-curl -X POST "$BASE/accounts" \
+ledger_curl -X POST "$BASE/accounts" \
   -H 'Content-Type: application/json' \
   -d '{"name":"Internet expenses","nature":"SPENT_COST","detail":"OPERATING_COST"}'
 ```
@@ -174,7 +193,7 @@ On the unchanged starter chart the next free code is 5260, parent 5200, type EXP
 Replace ENTRY_ID with the actual generated ID returned in step 4:
 
 ```bash
-curl -X POST "$BASE/journal/ENTRY_ID/reverse" \
+ledger_curl -X POST "$BASE/journal/ENTRY_ID/reverse" \
   -H 'Content-Type: application/json' \
   -d '{
     "requestId":"demo-reverse-purchase-001",
@@ -191,7 +210,7 @@ Do not provide amounts: the server swaps the original debits and credits, preser
 Only after completing the planned transactions:
 
 ```bash
-curl -X POST "$BASE/periods/2026-12/close"
+ledger_curl -X POST "$BASE/periods/2026-12/close"
 ```
 
 This blocks new December postings. Historical reporting and identical retries still work. The MVP does not expose reopening.

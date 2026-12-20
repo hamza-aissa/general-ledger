@@ -145,6 +145,17 @@ final class ReportingChecks {
                 f.reports().generalLedger("1000", DEC);
                 require(f.store().inTransaction(s -> s.postings()).equals(before), "Reporting changed history");
             }),
+            new Check("journal export includes original and reversal entries in range only", () -> {
+                var f = standardFixture();
+                var original = post(f, "original", "2026-12-15", "1510", "1120", "100");
+                f.reverse().reverse(new ReverseJournalEntryUseCase.Command("reversal", original.entry().id(),
+                        "manual", date("2026-12-16"), "Correction"));
+                var entries = f.reports().journal(DEC);
+                require(entries.size() == 4, "Journal must exclude November opening");
+                require(entries.stream().anyMatch(p -> p.entry().id().equals(original.entry().id())), "Original absent");
+                require(entries.stream().anyMatch(p -> original.entry().id().equals(p.reversalOf())), "Reversal absent");
+                immutable(entries::clear);
+            }),
             new Check("report rows and movements are immutable", () -> {
                 var f = standardFixture();
                 immutable(() -> f.reports().trialBalance(DEC).rows().clear());

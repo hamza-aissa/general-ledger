@@ -9,10 +9,12 @@ Hexagonal architecture keeps business rules independent from frameworks. Ports a
 ```mermaid
 flowchart TB
     subgraph External["Outside the business core"]
-        Client["ERP module / HTTP client"]
+        Client["Trusted ERP backend"]
         Database[("PostgreSQL")]
     end
     subgraph Adapters["Adapters"]
+        Filter["CompanyFilter / CompanyScope"]
+        Provisioner["LedgerProvisioner / Flyway"]
         Controller["LedgerController"]
         Persistence["JpaLedgerStore"]
         Memory["InMemoryLedgerStore"]
@@ -30,7 +32,8 @@ flowchart TB
         Calendar["AccountingPeriod / AccountingCalendar"]
         Money["LedgerCurrency / LedgerBalance"]
     end
-    Client --> Controller
+    Client --> Filter --> Controller
+    Controller --> Provisioner --> Database
     Controller --> Inbound
     Services -. implements .-> Inbound
     Services --> Outbound
@@ -58,6 +61,7 @@ At runtime a service calls `LedgerStore.inTransaction(...)`; dependency injectio
 | Application services | `PostingService`, `ReversalService`, `LedgerAdministrationService`, `LedgerReportingService`, `AccountCreationGuide` | Orchestration, transactional policies, reports |
 | Outbound port | `LedgerStore`, `LedgerStore.Session` | Atomic persistence contract |
 | Inbound adapter | `LedgerController`, `LedgerExceptionHandler` | HTTP request conversion and response mapping |
+| Tenant boundary | `CompanyFilter`, `CompanyScope`, `LedgerProvisioner` | Authenticate trusted caller, select canonical company UUID, provision its schema |
 | Persistence adapters | `JpaLedgerStore`, `InMemoryLedgerStore` | Database or in-memory transaction implementation |
 | Bootstrap | `StarterChartOfAccounts`, `StarterAccountCreationRules`, `LedgerApplication` | Example policy, initial data and dependency injection |
 
@@ -181,6 +185,7 @@ classDiagram
         <<interface>>
         +trialBalance(range)
         +generalLedger(accountId, range)
+        +journal(range)
     }
     class LedgerStore {
         <<interface>>
@@ -225,7 +230,7 @@ This shows the usual use-case path after the REST layer's structural validation 
 
 ```mermaid
 flowchart TD
-    A["Receive valid posting command"] --> B["Begin transaction and lock ledger"]
+    A["Receive valid posting command"] --> B["Begin transaction; select company schema and lock ledger"]
     B --> C{"Request ID exists?"}
     C -->|Yes| D{"Identical posting payload?"}
     D -->|Yes| R["Return original entry: HTTP 200"]
@@ -258,10 +263,11 @@ sequenceDiagram
     participant S as PostingService
     participant P as JpaLedgerStore via LedgerStore
     participant D as PostgreSQL
+    Note over C,W: Internal token and canonical company UUID headers validated
     C->>W: POST /journal (requestId + lines)
     W->>S: post(Command)
     S->>P: inTransaction(operation)
-    P->>D: BEGIN; lock singleton settings row
+    P->>D: BEGIN; set transaction-local search_path; lock company settings row
     S->>P: session.findByRequestId()
     P->>D: Read by unique request ID
     alt Existing identical posting
@@ -290,7 +296,7 @@ The diagram simplifies callback execution within `TransactionTemplate`; the serv
 
 ## 6. Relational persistence / ER diagram
 
-The relational structure is managed by [V1__ledger_schema.sql](../src/main/resources/db/migration/V1__ledger_schema.sql). The JPA entities map the same five tables.
+The relational structure is managed by [V1__ledger_schema.sql](../src/main/resources/db/migration/V1__ledger_schema.sql). The JPA entities map the same five tables inside each independently provisioned company schema. IDs and request IDs are scoped by schema, not globally unique across all companies.
 
 ```mermaid
 erDiagram
@@ -344,9 +350,9 @@ The physical database allows zero or more lines during insertion; the applicatio
 
 ### Concurrency and atomicity
 
-Every JPA adapter transaction first takes a pessimistic write lock on the singleton `ledger_settings` row (READ COMMITTED isolation). This means concurrent callers of this adapter serialize operations across application instances, preventing competing allocations, period-closure races, duplicate request IDs and simultaneous reversals. Reports also use the same lock for a consistent snapshot. The database's unique and referential constraints provide additional protection.
+Every JPA adapter transaction selects the company schema using transaction-local PostgreSQL `search_path`, then takes a pessimistic write lock on that schema’s singleton `ledger_settings` row (READ COMMITTED isolation). Concurrent operations for the same company serialize across application instances, preventing competing account-code allocations, period-closure races, duplicate request IDs and simultaneous reversals. Separate company schemas have separate locks. Reports also use the same lock for a consistent snapshot. The database's unique and referential constraints provide additional protection.
 
-The lock is a deliberate MVP trade-off: one ledger, one serialization point, simple correctness versus limited throughput. It only protects writers that honor this adapter contract. External writes must not bypass the application. Full-entry balancing and other cross-row rules are primarily application/domain-enforced, not triggers in the database.
+The lock is a deliberate MVP trade-off: each company ledger has a serialization point, simple correctness versus limited throughput. It only protects writers that honor this adapter contract. External writes must not bypass the application. Full-entry balancing and other cross-row rules are primarily application/domain-enforced, not triggers in the database.
 
 ## 7. Deployment diagram
 
@@ -364,12 +370,39 @@ flowchart TB
     end
 ```
 
-The app uses environment configuration; Flyway updates the schema, Hibernate validates its mapping, and an application runner initializes the ledger currency and chart. Compose waits for the database health check before starting the application. The database is also published on host loopback port 5432 for local development. Public repository visibility does not make this API safe to deploy publicly.
+The app uses environment configuration; Flyway provisions each company schema on the authenticated initialize endpoint; Hibernate automatic DDL is disabled. Provisioning initializes the tenant currency and chart once. Compose waits for the database health check before starting the application. The database is also published on host loopback port 5432 for local development. Public repository visibility does not make this API safe to deploy publicly.
 
 ## 8. Testing strategy
 
-- **Core checks:** the same 119 framework-independent checks are run by `scripts/test-core.sh` and the JUnit dynamic-test wrappers.
+- **Core checks:** the same 120 framework-independent checks are run by `scripts/test-core.sh` and the JUnit dynamic-test wrappers.
 - **In-memory adapter:** tests the application contracts, including atomicity, idempotency, period rules, reversals and reporting, without a database.
-- **HTTP integration test:** `PostgresLedgerIntegrationTest` starts a disposable PostgreSQL Testcontainer, boots Spring, posts through HTTP and checks persistence/reporting. Requires Docker; skips when Docker is unavailable.
+- **HTTP integration test:** `PostgresLedgerIntegrationTest` starts a disposable PostgreSQL Testcontainer, boots Spring, posts through HTTP and checks persistence/reporting, authentication, company isolation and journal date ranges. Requires Docker; skips when Docker is unavailable.
 
 See the [README](../README.md#run-tests) for commands and verification status.
+
+## 9. Company isolation and provisioning
+
+```mermaid
+sequenceDiagram
+    participant E as Trusted ERP backend
+    participant F as CompanyFilter
+    participant C as Controller
+    participant P as LedgerProvisioner
+    participant S as JpaLedgerStore
+    participant D as PostgreSQL
+    E->>F: POST /initialize with service token and company UUID
+    F->>F: Validate token and canonical UUID
+    F->>C: Enter request-local company context
+    C->>P: Initialize selected tenant
+    P->>D: Flyway migrate ledger_<uuid without hyphens>
+    P->>S: Initialize persisted currency and starter chart
+    S->>D: SET LOCAL search_path; lock settings; seed once
+    D-->>S: Commit
+    S-->>C: Ready
+    C-->>E: 200 + currency
+    F->>F: Clear request-local context
+```
+
+The trusted backend decides which company an authenticated user may access. The ledger authenticates that backend's token, not the user. No implicit default company or public-schema fallback is available. PostgreSQL resets the transaction-local search path when the transaction completes. This is application-level isolation with one privileged database role, not database-level credential segregation; do not expose the service or database directly to untrusted clients.
+
+See [the integration guide](integration.md) for deployment, compatibility and source-domain boundaries.

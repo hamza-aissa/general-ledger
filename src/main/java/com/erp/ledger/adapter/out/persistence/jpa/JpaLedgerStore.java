@@ -1,6 +1,9 @@
 package com.erp.ledger.adapter.out.persistence.jpa;
 
 import com.erp.ledger.adapter.out.bootstrap.StarterChartOfAccounts;
+import com.erp.ledger.adapter.in.tenant.CompanyScope;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import com.erp.ledger.application.port.out.LedgerStore;
 import com.erp.ledger.domain.model.*;
 import jakarta.persistence.EntityManager;
@@ -13,7 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import java.util.function.Function;
 
-/** PostgreSQL adapter. The singleton database row lock serializes operations across app instances. */
+/** PostgreSQL adapter. A singleton settings row per company serializes that company’s operations across app instances. */
 @Repository
 public class JpaLedgerStore implements LedgerStore {
     private final LedgerSettingsRepository settings;
@@ -35,9 +38,10 @@ public class JpaLedgerStore implements LedgerStore {
         transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    /** Called once at startup under the same lock. Never reseeds an initialized chart. */
+    /** Called during explicit company provisioning under the same lock. Never reseeds an initialized chart. */
     public void initialize(LedgerCurrency currency) {
         transactions.executeWithoutResult(status -> {
+            selectCompanySchema();
             var locked = lock();
             if (locked.currencyCode() == null) {
                 locked.initializeCurrency(currency.code());
@@ -58,6 +62,7 @@ public class JpaLedgerStore implements LedgerStore {
             throw new IllegalStateException("Nested ledger transactions are not supported");
         }
         return transactions.execute(status -> {
+            selectCompanySchema();
             var locked = lock();
             if (locked.currencyCode() == null) throw new IllegalStateException("Ledger not initialized");
             var session = new JpaSession(LedgerCurrency.of(locked.currencyCode()));
@@ -69,6 +74,20 @@ public class JpaLedgerStore implements LedgerStore {
                 session.close();
             }
         });
+    }
+
+    /** SET LOCAL via set_config(..., true) runs on the transaction's JDBC connection.
+     * The pool restores search_path automatically on commit/rollback. No public fallback.
+     */
+    private void selectCompanySchema() {
+        String schema = CompanyScope.schema();
+        Object table = entityManager.createNativeQuery("select cast(to_regclass(:name) as text)")
+                .setParameter("name", schema + ".ledger_settings").getSingleResult();
+        if (table == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Company ledger not initialized");
+        }
+        entityManager.createNativeQuery("select set_config('search_path', :schema, true)")
+                .setParameter("schema", schema).getSingleResult();
     }
 
     private LedgerSettingsEntity lock() {
